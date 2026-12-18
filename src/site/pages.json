@@ -1,0 +1,48 @@
+{
+  "site": "https://www.vallixlabs.com",
+  "pages": {
+    "/": {
+      "title": "Vallix Labs | Tabular foundation models built for your data",
+      "description": "Vallix Labs builds task-specific, scale-adaptive tabular foundation models. Valli builds a model for your problem from your table; Tvarita serves tabular foundation models with fast inference."
+    },
+    "/research": {
+      "title": "Research | Vallix Labs",
+      "description": "Papers from Vallix Labs and P² Lab, IIT Roorkee, on prior-data fitted networks, power-flow surrogates and bilinear MLPs, and our blog on tabular foundation models."
+    },
+    "/blog/first-principles-tfm-inference": {
+      "title": "Hurdles in inference optimization for tabular foundation models | Vallix Labs",
+      "description": "Whether a tabular foundation model is held back by compute, memory bandwidth or launch overhead depends on the shape of the table. We measure where each shape lands on one GPU, and which optimizations help in each case."
+    },
+    "/blog/jungle-of-priors": {
+      "title": "The Jungle of Priors in Tabular Foundation Models | Vallix Labs",
+      "description": "Tabular foundation models learn from synthetic tables made by prior generators. A walk through the generators behind today’s models, whether the choice of prior matters, and why a common language for priors is still missing."
+    },
+    "/benchmarks": {
+      "title": "Benchmarks | Vallix Labs",
+      "description": "valli against 28 in-context tabular foundation models and 21 other models on TabArena and real scientific and business tables, at 8 to 1,024 labelled rows: leaderboard by average rank and Elo, accuracy and calibration."
+    },
+    "/playground": {
+      "title": "Playground | Vallix Labs",
+      "description": "Type a few labelled rows and watch a 0.85M-parameter transformer, trained only on synthetic tables, predict the rest of the table in your browser."
+    },
+    "/who-we-are": {
+      "title": "Who we are | Vallix Labs",
+      "description": "Vallix Labs grew out of P² Lab at IIT Roorkee. Our timeline, founders, advisors and mentors."
+    },
+    "/login": {
+      "title": "Sign in | Vallix Labs",
+      "description": "Sign in to Vallix Labs.",
+      "noindex": true
+    },
+    "/studio": {
+      "title": "Studio | Vallix Labs",
+      "description": "The Vallix Labs Studio: bake a model for your table with Valli and predict with Tvarita.",
+      "noindex": true
+    },
+    "/workbench": {
+      "title": "Sign in | Vallix Labs",
+      "description": "Sign in to Vallix Labs.",
+      "noindex": true
+    }
+  }
+}
