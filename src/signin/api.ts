@@ -39,7 +39,12 @@ export class UnreachableError extends Error {}
 /** What the user can still spend on Anvayah. `unlimited` is the admin (no balance). Absent from an older backend. */
 export type Credits = { unlimited: boolean; balance: number | null; pdf_page_cost: number };
 
-export type Me = { email: string; name: string; picture: string | null; credits?: Credits };
+/** The two products. A user may have either or both. */
+export type Product = 'tvarit' | 'anvayah';
+
+/** `products` and `credits` are absent from an older backend: then the user has both products. `credits` is also absent
+ * when the user has no Anvayah (credits are Anvayah's). */
+export type Me = { email: string; name: string; picture: string | null; products?: Product[]; credits?: Credits };
 
 /**
  * Sign-in is a full-page navigation: the backend redirects to Google and back. The backend only returns to

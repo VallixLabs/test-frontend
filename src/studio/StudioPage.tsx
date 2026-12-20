@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
-import { ApiError, api, UnauthorizedError, UnreachableError, type Me } from '../signin/api';
+import { ApiError, api, UnauthorizedError, UnreachableError, type Me, type Product } from '../signin/api';
 import type { Vine } from '../site/fx/vine-art.js';
 import { Logo } from '../site/Logo';
 import { usePageMeta } from '../site/seo';
@@ -119,6 +119,9 @@ export default function StudioPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [gate, setGate] = useState<'checking' | 'ok' | 'unreachable'>('checking');
   const [attempt, setAttempt] = useState(0);
+  /** What this account may use. Until the user is known (and for an older backend that does not say), both. */
+  const has = (p: Product) => !me?.products || me.products.includes(p);
+  const hasTvarit = has('tvarit'), hasAnvayah = has('anvayah');
   /** Read the user again, for the credits shown in the header (after a PDF page was paid for, or refused). */
   const refreshMe = useCallback(() => { api.me().then(setMe).catch(() => { /* the next call will say what is wrong */ }); }, []);
   useEffect(() => {
@@ -151,11 +154,11 @@ export default function StudioPage() {
   // ---------------------------------------------------------------- model servers answering right now
   const [available, setAvailable] = useState<ModelKey[] | null>(null);
   useEffect(() => {
-    if (gate !== 'ok') return;
+    if (gate !== 'ok' || !hasTvarit) return;
     let alive = true;
     studioApi.modelStatus().then((s) => { if (alive) setAvailable(s.available); }).catch(() => { /* unknown: offer them all */ });
     return () => { alive = false; };
-  }, [gate]);
+  }, [gate, hasTvarit]);
 
   // ---------------------------------------------------------------- projects
   const [S, setS] = useState<Studio>(firstStudio);
@@ -163,6 +166,8 @@ export default function StudioPage() {
   const [drag, setDrag] = useState(false);
   /** which product's playground is open: Tvarita (predictions) or Anvayah (table structure from a PDF) */
   const [section, setSection] = useState<'tvarita' | 'anvayah'>('tvarita');
+  /** The playground shown: the only product the account has, or the one chosen when it has both. */
+  const sec: 'tvarita' | 'anvayah' = !hasTvarit ? 'anvayah' : !hasAnvayah ? 'tvarita' : section;
   const anv = useAnvayah(explain, refreshMe);
   const [now, setNow] = useState(() => Date.now());
   const files = useRef<Record<string, File | null>>({}); // the file chosen in each project (this session only)
@@ -230,6 +235,7 @@ export default function StudioPage() {
   useEffect(() => {
     if (gate !== 'ok' || !me || restored.current) return;
     restored.current = true;
+    if (!hasTvarit) { setLoaded(true); return; }          // no Tvarita: nothing of it to bring back, and its API is closed
     const saved = loadSaved(me.email);
     if (!saved) { setLoaded(true); return; }
     const proj: Record<string, Project> = {};
@@ -250,7 +256,7 @@ export default function StudioPage() {
         }
       })
       .catch((e) => { const msg = 'Your table couldn’t be loaded. ' + explain(e); for (const q of toLoad) patch(q.id, { parse: 'failed', parseMsg: msg }); });
-  }, [gate, me, explain, patch, restore]);
+  }, [gate, me, hasTvarit, explain, patch, restore]);
 
   // remember the projects
   useEffect(() => {
@@ -313,6 +319,7 @@ export default function StudioPage() {
     if (!f) return;
     const ext = (f.name.split('.').pop() || '').toLowerCase();
     if (!ACCEPT.includes(ext)) { patch(pid, { pickErr: 'That file type isn’t supported. Use CSV, JSON, Excel, a spreadsheet or PDF.' }); return; }
+    if (ext === 'pdf' && !hasAnvayah) { patch(pid, { pickErr: 'Reading a PDF is an Anvayah feature, and this account doesn’t have Anvayah. Use a CSV, JSON or spreadsheet file.' }); return; }
     files.current[pid] = f;
     reset(pid, { file: { name: f.name, size: f.size, ext, sample: false }, pickErr: '', page: 1, raw: { kind: 'loading' } });
     // the file as it is, before Anvayah reads it
@@ -646,7 +653,7 @@ export default function StudioPage() {
       <header className="st-top">
         <Link to="/" aria-label="Vallix Labs home" style={{ display: 'block', flex: 'none' }}><Logo width={88} height={34} /></Link>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flex: 'none' }}>
-          <button type="button" className="st-btn st-light st-np" onClick={() => { if (section === 'anvayah') anv.newProject(); else newProject(); }} title="New project" style={{ height: 38, padding: '0 16px 0 12px', fontSize: 14, gap: 8 }}>
+          <button type="button" className="st-btn st-light st-np" onClick={() => { if (sec === 'anvayah') anv.newProject(); else newProject(); }} title="New project" style={{ height: 38, padding: '0 16px 0 12px', fontSize: 14, gap: 8 }}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
             <span className="st-np-label">New project</span>
           </button>
@@ -669,6 +676,7 @@ export default function StudioPage() {
       </header>
 
       <nav className="st-side" aria-label="Studio">
+        {hasTvarit && (<>
         <div className="st-grp" id="st-tv-lab">
           <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="9" width="15" height="8.5" rx="1" fill="#d3e0c3" /><path d="M2.5 13h15M7.5 9v8.5M12.5 9v8.5M10 9V5.6" /><path d="M10 6.4C8.3 6.4 7 5.3 6.8 3.6c1.7 0 3 1.1 3.2 2.8zM10 5.6c.2-1.7 1.5-2.8 3.2-2.8C13 4.5 11.7 5.6 10 5.6z" fill="#d3e0c3" /></svg>
           <span>Tvarita</span>
@@ -676,7 +684,7 @@ export default function StudioPage() {
         </div>
         <ul className="st-tree" aria-labelledby="st-tv-lab">
           {S.order.map((id) => {
-            const q = S.proj[id], on = section === 'tvarita' && id === pid;
+            const q = S.proj[id], on = sec === 'tvarita' && id === pid;
             return (
               <li key={id} className="st-leaf">
                 <button type="button" className={'st-proj' + (on ? ' st-on' : '')} aria-current={on ? 'page' : undefined} onClick={() => switchTo(id)}>
@@ -687,7 +695,9 @@ export default function StudioPage() {
             );
           })}
         </ul>
+        </>)}
 
+        {hasAnvayah && (<>
         <div className="st-grp" id="st-anv-lab">
           <AnvayahIcon />
           <span>Anvayah</span>
@@ -695,7 +705,7 @@ export default function StudioPage() {
         </div>
         <ul className="st-tree" aria-labelledby="st-anv-lab">
           {anv.S.order.map((id) => {
-            const q = anv.S.proj[id], on = section === 'anvayah' && id === anv.cur.id;
+            const q = anv.S.proj[id], on = sec === 'anvayah' && id === anv.cur.id;
             return (
               <li key={id} className="st-leaf">
                 <button type="button" className={'st-proj' + (on ? ' st-on' : '')} aria-current={on ? 'page' : undefined} onClick={() => { setSection('anvayah'); anv.switchTo(id); }}>
@@ -706,6 +716,7 @@ export default function StudioPage() {
             );
           })}
         </ul>
+        </>)}
 
         <div className="st-sec">Settings</div>
         <div className="st-setgrp">
@@ -728,7 +739,7 @@ export default function StudioPage() {
         </div>
       </nav>
 
-      {section === 'anvayah' ? <AnvayahMain a={anv} /> : (
+      {sec === 'anvayah' ? <AnvayahMain a={anv} /> : (
       <main className="st-work">
         {/* ------------------------------------------------ the open project's table */}
         <section className="st-data" aria-label={cur.name + ' table'}>
