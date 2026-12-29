@@ -1,51 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { usePageMeta } from '../site/seo';
-import { connectCalendarUrl, teamApi, type CalEvent, type People, type Priority, type Status, type Task, type TaskFields } from './api';
-import { Avatar, Dialog, errorText, PeoplePicker, personName, TeamPage, useEvery } from './ui';
+import { connectCalendarUrl, teamApi, type CalEvent, type Status, type Task, type TaskFields } from './api';
+import { day, eventOn, eventTime, groupOf, GROUPS, iso, plus, showDay } from './days';
+import { useTasks, type Change } from './store';
+import { DuePicker, PRIORITIES, PRIORITY, QuickAdd, STATUS, STATUSES, TaskPanel, TaskRow, type QuickHandle, type RowActs } from './taskParts';
+import { Dialog, errorText, Keys, KeysDialog, Menu, PeoplePicker, Popover, TeamPage, useEvery, useKeys, type PageTools } from './ui';
 
 /**
- * The team's tasks, as a board, a list or a month. A task is for the people it is assigned to, or for all the team.
- * With Google Calendar connected, the backend keeps an event for each of a person's dated tasks in their calendar,
- * and this page shows the person's own events beside the tasks. The overview and the calendar panel are modules
- * that can be hidden; this browser remembers the choice.
+ * The team's tasks, as a list, a board or a month. A task is for the people it is assigned to, or for all the team.
+ * It is made for quick use: one line at the top adds a task (quick.ts reads the date, the priority and the people from
+ * it), every change shows at once and is sent after (store.ts), a deleted task can be taken back, and everything can be
+ * done from the keyboard (`?` lists the keys). The keys act on the row that has the focus.
+ *
+ * With Google Calendar connected, the backend keeps an event for each of a person's dated tasks in their calendar, and
+ * this page shows the person's own events beside the tasks. The overview and the calendar panel are modules that can be
+ * hidden; this browser remembers the choice.
  */
 export default function TaskPage() {
   usePageMeta('/task');
-  return <TeamPage path="/task">{(team, onError) => <Tasks team={team} onError={onError} />}</TeamPage>;
+  return <TeamPage path="/task">{(tools) => <Tasks key={tools.team.me} {...tools} />}</TeamPage>;
 }
 
-const STATUS: Record<Status, string> = { todo: 'To do', doing: 'In progress', done: 'Done' };
-const STATUSES = Object.keys(STATUS) as Status[];
-const PRIORITY: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
-const RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
-const VIEWS = { board: 'Board', list: 'List', month: 'Month' } as const;
+const VIEWS = { list: 'List', board: 'Board', month: 'Month' } as const;
 type View = keyof typeof VIEWS;
 type Prefs = { view: View; overview: boolean; calendar: boolean };
-const PREFS = 'vallix.tasks.v1';
+const PREFS = 'vallix.tasks.v2';
+const RANK = { high: 0, medium: 1, low: 2 };
+const DONE_SHOWN = 25;
 const OUTCOME: Record<string, string> = {
   connected: 'Your Google Calendar is connected. Your dated tasks are being added to it.',
   other_account: 'Choose the Google account you are signed in with. The calendar was not connected.',
   failed: 'The calendar was not connected. Try again, and leave the calendar permission ticked.',
 };
-
-// ---- days, as local YYYY-MM-DD strings (they compare in order)
-const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const day = (s: string) => new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
-const plus = (s: string, n: number) => { const d = day(s); d.setDate(d.getDate() + n); return iso(d); };
-const showDay = (s: string) => day(s).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-const dueText = (t: Task, today: string) => {
-  const d = t.due!;
-  return (d === today ? 'Today' : d === plus(today, 1) ? 'Tomorrow' : d === plus(today, -1) ? 'Yesterday' : showDay(d)) + (t.due_time ? `, ${t.due_time}` : '');
-};
-/** The days an event covers (Google's end day of an all-day event is the day after it). */
-const eventDays = (e: CalEvent): [string, string] => (e.all_day ? [e.start, plus(e.end, -1)] : [iso(new Date(e.start)), iso(new Date(e.end))]);
-const eventOn = (e: CalEvent, d: string) => { const [a, b] = eventDays(e); return a <= d && d <= (b < a ? a : b); };
-const eventTime = (e: CalEvent) => (e.all_day ? 'All day' : new Date(e.start).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+const KEYS: [string, [string[], string][]][] = [
+  ['Anywhere', [[['n', 'c'], 'New task'], [['/'], 'Search'], [['ctrl+k'], 'Find a task or an action'], [['ctrl+z'], 'Undo'], [['v'], 'Next view'], [['i'], 'Only my tasks'], [['g d'], 'Go to the tracker'], [['?'], 'This list']]],
+  ['On a task', [[['j', 'ArrowDown'], 'Next task'], [['k', 'ArrowUp'], 'Previous task'], [['x', ' '], 'Done, or not done'], [['Enter', 'e'], 'Open'], [['s'], 'Status'], [['p'], 'Priority'], [['d'], 'Due date'], [['a'], 'Assign'], [['1', '2', '3'], 'To do, In progress, Done'], [['Delete'], 'Delete']]],
+  ['On the board and month', [[['ArrowLeft', 'ArrowRight'], 'Next column, or month'], [['shift+ArrowLeft', 'shift+ArrowRight'], 'Move the task to that column']]],
+  ['In a new task', [[['Enter'], 'Add it, and write the next'], [['ctrl+Enter'], 'Add it and open it'], [['Escape'], 'Back to the tasks']]],
+];
 
 function loadPrefs(): Prefs {
-  const p: Prefs = { view: 'board', overview: true, calendar: true };
+  const p: Prefs = { view: 'list', overview: true, calendar: true };
   try {
     const s = JSON.parse(localStorage.getItem(PREFS) ?? '{}') as Partial<Prefs>;
     if (s.view && Object.hasOwn(VIEWS, s.view)) p.view = s.view;
@@ -55,34 +52,32 @@ function loadPrefs(): Prefs {
   return p;
 }
 
-function Tasks({ team, onError }: { team: People; onError: (e: unknown) => void }) {
+const rowOf = (id: string) => document.querySelector<HTMLElement>(`[data-task="${CSS.escape(id)}"]`);
+const allRows = () => [...document.querySelectorAll<HTMLElement>('[data-task]')];
+type MenuKind = 'status' | 'priority' | 'due' | 'assign';
+
+function Tasks({ team, onError, say }: PageTools) {
   const [params, setParams] = useSearchParams();
-  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const store = useTasks(team.me, onError, say);
+  const { tasks, edit } = store;
   const [prefs, setPrefs] = useState(loadPrefs);
   const [who, setWho] = useState('');
   const [q, setQ] = useState('');
-  const [edit, setEdit] = useState<Task | { due: string | null } | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ kind: MenuKind; id: string; at: HTMLElement } | null>(null);
+  const [dialog, setDialog] = useState<'keys' | 'find' | null>(null);
+  const [allDone, setAllDone] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
   const [outcome, setOutcome] = useState(() => OUTCOME[params.get('calendar') ?? ''] ?? '');
   const [today, setToday] = useState(() => iso(new Date()));
   const [month, setMonth] = useState(() => today.slice(0, 8) + '01');
+  const quick = useRef<QuickHandle>(null);
+  const search = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (params.has('calendar')) setParams({}, { replace: true }); }, [params, setParams]);
   useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch { /* see loadPrefs */ } }, [prefs]);
-
-  const changes = useRef(0);        // a reading that began before a change is dropped
-  const load = useCallback(() => {
-    const n = changes.current;
-    teamApi.tasks().then((l) => { if (n === changes.current) setTasks(l); }).catch(onError);
-  }, [onError]);
-  useEffect(load, [load]);
-  useEvery(20_000, () => { load(); setToday(iso(new Date())); });
-
-  const put = (t: Task) => { changes.current++; setTasks((l) => (l?.some((x) => x.id === t.id) ? l.map((x) => (x.id === t.id ? t : x)) : [...(l ?? []), t])); };
-  const move = (t: Task, status: Status) => {
-    if (t.status === status) return;
-    put({ ...t, status });
-    teamApi.editTask(t.id, { status }).then(put).catch((e) => { changes.current++; onError(e); load(); });
-  };
+  useEvery(20_000, () => setToday(iso(new Date())));
+  const set = (p: Partial<Prefs>) => setPrefs((x) => ({ ...x, ...p }));
 
   // ---- the person's own calendar: the week ahead, and the month on screen
   const grid = useMemo(() => { const first = plus(month, -((day(month).getDay() + 6) % 7)); return Array.from({ length: 42 }, (_, i) => plus(first, i)); }, [month]);
@@ -105,116 +100,302 @@ function Tasks({ team, onError }: { team: People; onError: (e: unknown) => void 
     return () => { alive = false; };
   }, [prefs.calendar, prefs.view, linked, grid, calN]);
 
+  // ---- what is shown
   const mine = useCallback((t: Task) => t.everyone || t.assignees.includes(team.me), [team.me]);
+  const looking = useDeferredValue(q);                 // typing never waits for a long list
   const shown = useMemo(() => {
-    const s = q.trim().toLowerCase();
+    const s = looking.trim().toLowerCase();
     return (tasks ?? [])
       .filter((t) => (!who || (who === 'made' ? t.created_by === team.me : who === 'mine' ? mine(t) : t.everyone || t.assignees.includes(who)))
         && (!s || t.title.toLowerCase().includes(s) || t.notes.toLowerCase().includes(s)))
-      .sort((a, b) => (a.due ?? '9').localeCompare(b.due ?? '9') || (a.due_time ?? '').localeCompare(b.due_time ?? '') || RANK[a.priority] - RANK[b.priority]);
-  }, [tasks, who, q, team.me, mine]);
+      .sort((a, b) => (a.status === 'done' && b.status === 'done' ? b.updated_at.localeCompare(a.updated_at)
+        : (a.due ?? '9').localeCompare(b.due ?? '9') || (a.due_time ?? '99').localeCompare(b.due_time ?? '99') || RANK[a.priority] - RANK[b.priority] || a.created_at.localeCompare(b.created_at)));
+  }, [tasks, who, looking, team.me, mine]);
+  const groups = useMemo(() => {
+    const m = new Map(GROUPS.map((g) => [g, [] as Task[]]));
+    for (const t of shown) m.get(groupOf(t, today))!.push(t);
+    return m;
+  }, [shown, today]);
+  const counts = useMemo(() => {
+    const open = (tasks ?? []).filter((t) => t.status !== 'done' && mine(t));
+    return [['Overdue', open.filter((t) => t.due && t.due < today).length], ['Due today', open.filter((t) => t.due === today).length],
+      ['Next 7 days', open.filter((t) => t.due && t.due > today && t.due <= plus(today, 7)).length], ['All open', open.length]] as [string, number][];
+  }, [tasks, mine, today]);
 
-  const open = (tasks ?? []).filter((t) => t.status !== 'done' && mine(t));
-  const tiles: [string, number, boolean?][] = [
-    ['Overdue', open.filter((t) => t.due && t.due < today).length, true],
-    ['Due today', open.filter((t) => t.due === today).length],
-    ['Next 7 days', open.filter((t) => t.due && t.due > today && t.due <= plus(today, 7)).length],
-    ['All open', open.length],
-  ];
-  const card = (t: Task) => <Card key={t.id} t={t} team={team} today={today} onOpen={() => setEdit(t)} onMove={(s) => move(t, s)} />;
-  const set = (p: Partial<Prefs>) => setPrefs((x) => ({ ...x, ...p }));
+  // ---- the focus stays with the work: on the task after it moved, or on its neighbour after it left the view
+  const want = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!want.current) return;
+    const row = rowOf(want.current);
+    want.current = null;
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest' });
+  });
+  const neighbour = (id: string) => { const l = allRows(), i = l.findIndex((r) => r.dataset.task === id); return (l[i + 1] ?? l[i - 1])?.dataset.task ?? null; };
+  const focused = () => document.activeElement?.closest<HTMLElement>('[data-task]')?.dataset.task ?? null;
+
+  const change = useCallback((t: Task, c: Change) => {
+    if (!t.can_edit && Object.keys(c).some((k) => k !== 'status' && k !== 'checklist')) { say('Only the person who made this task can change that.'); return; }
+    edit(t.id, c);
+  }, [edit, say]);
+  const setStatus = (t: Task, status: Status) => {
+    if (t.status === status) return;
+    if (focused() === t.id) want.current = prefs.view === 'list' && status === 'done' ? neighbour(t.id) : t.id;
+    const back = edit(t.id, { status });
+    if (status === 'done') say(`Done: ${t.title}`, back);
+  };
+  const remove = (t: Task) => {
+    if (!t.can_edit) { say('Only the person who made this task can delete it.'); return; }
+    want.current = neighbour(t.id);
+    if (opened === t.id) setOpened(null);
+    store.remove(t.id);
+  };
+  // One object for all rows that never changes, so a row is drawn again only when its own task changes.
+  const does = { setStatus, open: (id: string) => setOpened(id), menu: (kind: MenuKind, id: string, at: HTMLElement) => setMenu({ kind, id, at }) };
+  const latest = useRef(does);
+  useLayoutEffect(() => { latest.current = does; });
+  const [acts] = useState<RowActs>(() => ({
+    toggle: (t) => latest.current.setStatus(t, t.status === 'done' ? 'todo' : 'done'),
+    open: (t) => latest.current.open(t.id),
+    menu: (kind, t, at) => latest.current.menu(kind, t.id, at),
+  }));
+
+  const addTask = (f: TaskFields, line: string, open: boolean) => {
+    const id = store.add(f, () => quick.current?.back(line));
+    if (open) setOpened(id);
+  };
+  const closePanel = () => { if (opened) { want.current = opened; setOpened(null); } };
+
+  // ---- keys
+  const step = (n: number) => {
+    const l = allRows();
+    if (!l.length) return;
+    const row = document.activeElement?.closest<HTMLElement>('[data-task]') ?? (opened ? rowOf(opened) : null);
+    const col = row?.closest('.tm-col'), here = col ? l.filter((r) => r.closest('.tm-col') === col) : l;
+    const i = row ? here.indexOf(row) : -1, to = here[row ? Math.max(0, Math.min(here.length - 1, i + n)) : n > 0 ? 0 : here.length - 1];
+    to.focus({ preventScroll: true }); to.scrollIntoView({ block: 'nearest' });
+    if (opened) setOpened(to.dataset.task!);
+  };
+  const side = (n: number, carry: boolean) => {
+    if (prefs.view === 'month') { if (!carry) { const d = day(month); d.setMonth(d.getMonth() + n); setMonth(iso(d)); } return; }
+    if (prefs.view !== 'board') return;
+    const id = focused(), t = tasks?.find((x) => x.id === id);
+    if (!t) { step(1); return; }
+    if (carry) { const to = STATUSES[STATUSES.indexOf(t.status) + n]; if (to) setStatus(t, to); return; }
+    const cols = [...document.querySelectorAll<HTMLElement>('.tm-col')], row = rowOf(t.id)!, at = cols.indexOf(row.closest<HTMLElement>('.tm-col')!);
+    const i = [...cols[at].querySelectorAll('[data-task]')].indexOf(row);
+    for (let c = at + n; cols[c]; c += n) {
+      const l = cols[c].querySelectorAll<HTMLElement>('[data-task]');
+      if (l.length) { l[Math.min(i, l.length - 1)].focus(); return; }
+    }
+  };
+  /** A key that acts on the task with the focus, or else on the open one. */
+  const on = (f: (t: Task, row: HTMLElement) => void) => () => {
+    const id = focused() ?? opened, t = tasks?.find((x) => x.id === id);
+    if (!t) { say('Choose a task first, with J and K or the arrow keys.'); return; }
+    f(t, rowOf(t.id) ?? document.querySelector<HTMLElement>('.tm-panel')!);
+  };
+  const openMenu = (kind: MenuKind) => on((t, row) => {
+    if (kind !== 'status' && !t.can_edit) { say('Only the person who made this task can change that.'); return; }
+    setMenu({ kind, id: t.id, at: row.querySelector<HTMLElement>(`[data-menu="${kind}"]`) ?? row });
+  });
+  const nextView = () => { const l = Object.keys(VIEWS) as View[]; set({ view: l[(l.indexOf(prefs.view) + 1) % l.length] }); };
+  const newTask = (preset: { due?: string | null; status?: Status } = {}) => quick.current?.focus(preset);
+  const toggle = on((t) => acts.toggle(t)), open = on((t) => setOpened(t.id)), del = on(remove);
+  useKeys({
+    n: () => newTask(), c: () => newTask(), q: () => newTask(), '/': () => { search.current?.focus(); search.current?.select(); },
+    '?': () => setDialog('keys'), 'ctrl+k': () => setDialog('find'), 'ctrl+z': store.undo, z: store.undo, v: nextView, i: () => setWho((w) => (w === 'mine' ? '' : 'mine')),
+    j: () => step(1), k: () => step(-1), ArrowDown: () => step(1), ArrowUp: () => step(-1),
+    ArrowLeft: () => side(-1, false), ArrowRight: () => side(1, false), 'shift+ArrowLeft': () => side(-1, true), 'shift+ArrowRight': () => side(1, true),
+    x: toggle, ' ': toggle, Enter: open, e: open, Delete: del, Backspace: del,
+    s: openMenu('status'), p: openMenu('priority'), d: openMenu('due'), a: openMenu('assign'),
+    1: on((t) => setStatus(t, 'todo')), 2: on((t) => setStatus(t, 'doing')), 3: on((t) => setStatus(t, 'done')),
+    'ctrl+Enter': closePanel,
+    Escape: (e) => {
+      const el = e.target as HTMLElement;
+      if (el.matches('input, textarea, select')) {
+        el.blur();
+        if (el === search.current) { if (q) setQ(''); else allRows()[0]?.focus(); }
+        else if (!el.closest('.tm-panel')) allRows()[0]?.focus({ preventScroll: true });
+        else document.querySelector<HTMLElement>('.tm-panel')?.focus();
+      } else if (opened) closePanel();
+      else (document.activeElement as HTMLElement | null)?.blur();
+    },
+  });
+
+  const openTask = opened ? tasks?.find((t) => t.id === opened) : undefined;
+  const row = (t: Task, card = false) => <TaskRow key={t.id} t={t} people={team.people} today={today} open={t.id === opened} card={card} acts={acts} />;
+  const doneList = (l: Task[], card = false) => (
+    <>{(allDone ? l : l.slice(0, DONE_SHOWN)).map((t) => row(t, card))}{!allDone && l.length > DONE_SHOWN && <button type="button" className="tm-link" onClick={() => setAllDone(true)}>Show all {l.length}</button>}</>
+  );
+  const menuTask = menu && tasks?.find((t) => t.id === menu.id);
+  const picked = (c: Change) => {
+    const id = menu!.id, inRow = !!menu!.at.closest('[data-task]');
+    setMenu(null);
+    if (inRow) want.current = id; else menu!.at.focus();
+    if (c.status) setStatus(menuTask!, c.status); else change(menuTask!, c);
+  };
+  const jump = (id: string) => { setDialog(null); setOpened(id); };
 
   return (
-    <div className={'tm-tasks' + (prefs.calendar ? ' tm-with-cal' : '')}>
+    <div className={'tm-tasks' + (openTask || prefs.calendar ? ' tm-with-side' : '') + (openTask ? ' tm-with-panel' : '')}>
       <main className="tm-main">
         {outcome && <div role="status" className="tm-banner"><span>{outcome}</span><button type="button" className="tm-icon" aria-label="Dismiss" onClick={() => setOutcome('')}>×</button></div>}
         <div className="tm-head">
           <h1 className="tm-title">Tasks</h1>
+          {prefs.overview && <dl className="tm-counts" aria-label="Your open tasks">{counts.map(([k, n], i) => <div key={k} data-warn={(i === 0 && n > 0) || undefined}><dd>{tasks ? n : '–'}</dd><dt>{k}</dt></div>)}</dl>}
           <div className="tm-head-actions">
-            <details className="tm-modules"><summary className="tm-btn">Modules</summary>
+            <button type="button" className="tm-btn tm-quiet" onClick={() => setDialog('find')}>Find <Keys of="ctrl+k" /></button>
+            <button type="button" className="tm-btn tm-quiet" onClick={() => setDialog('keys')}>Shortcuts <Keys of="?" /></button>
+            <details className="tm-modules"><summary className="tm-btn tm-quiet">Modules</summary>
               <div className="tm-pop">
                 <label className="tm-check"><input type="checkbox" checked={prefs.overview} onChange={(e) => set({ overview: e.target.checked })} /><span>Overview</span></label>
                 <label className="tm-check"><input type="checkbox" checked={prefs.calendar} onChange={(e) => set({ calendar: e.target.checked })} /><span>Google Calendar</span></label>
               </div>
             </details>
-            <button type="button" className="tm-btn tm-dark" onClick={() => setEdit({ due: null })}>New task</button>
           </div>
         </div>
-        {prefs.overview && <dl className="tm-tiles" aria-label="Your open tasks">{tiles.map(([k, n, warn]) => <div key={k} data-warn={(warn && n > 0) || undefined}><dt>{k}</dt><dd>{tasks ? n : '–'}</dd></div>)}</dl>}
+
+        <QuickAdd ref={quick} team={team} today={today} onAdd={addTask} say={say} />
+
         <div className="tm-bar">
           <div role="group" aria-label="View" className="tm-seg">{(Object.keys(VIEWS) as View[]).map((v) => <button key={v} type="button" aria-pressed={prefs.view === v} onClick={() => set({ view: v })}>{VIEWS[v]}</button>)}</div>
           <select className="tm-input" aria-label="Whose tasks" value={who} onChange={(e) => setWho(e.target.value)}>
             <option value="">All tasks I can see</option><option value="mine">Assigned to me</option><option value="made">Made by me</option>
             {team.people.filter((p) => p.email !== team.me).map((p) => <option key={p.email} value={p.email}>For {p.name || p.email}</option>)}
           </select>
-          <input type="search" className="tm-input tm-filter" placeholder="Search tasks" aria-label="Search tasks" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input ref={search} type="search" className="tm-input tm-filter" placeholder="Search tasks" aria-label="Search tasks" value={q} onChange={(e) => setQ(e.target.value)} />
+          <span className="tm-saving" role="status">{store.saving ? 'Saving…' : ''}</span>
         </div>
 
-        {!tasks ? <p className="tm-hint">Loading…</p> : prefs.view === 'board' ? (
+        {!tasks ? <div className="tm-skeleton" aria-label="Loading">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</div> : prefs.view === 'board' ? (
           <div className="tm-board">
-            {STATUSES.map((s) => {
-              const l = shown.filter((t) => t.status === s);
-              return (
-                <section key={s} aria-label={STATUS[s]} className="tm-col" onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => { e.preventDefault(); const t = tasks.find((x) => x.id === e.dataTransfer.getData('text/plain')); if (t) move(t, s); }}>
-                  <h2>{STATUS[s]} <small>{l.length}</small></h2>{l.map(card)}{!l.length && <p className="tm-hint">Nothing here.</p>}
+            {STATUSES.map((s) => <Column key={s} status={s} n={shown.filter((t) => t.status === s).length} onNew={() => newTask({ status: s })}
+              onDrop={(id) => { const t = tasks.find((x) => x.id === id); if (t) setStatus(t, s); }}>
+              {s === 'done' ? doneList(shown.filter((t) => t.status === s), true) : shown.filter((t) => t.status === s).map((t) => row(t, true))}
+            </Column>)}
+          </div>
+        ) : prefs.view === 'list' ? (
+          <div className="tm-list">
+            {GROUPS.map((g) => {
+              const l = groups.get(g)!, closed = g === 'Done' && !doneOpen && !looking;
+              return l.length > 0 && (
+                <section key={g} aria-label={g} data-late={g === 'Overdue' || undefined}>
+                  <h2>{g === 'Done' ? <button type="button" aria-expanded={!closed} onClick={() => setDoneOpen((x) => !x)}>{closed ? '▸' : '▾'} Done</button> : g} <small>{l.length}</small></h2>
+                  {!closed && (g === 'Done' ? doneList(l) : l.map((t) => row(t)))}
                 </section>
               );
             })}
+            {!shown.length && <p className="tm-hint tm-none">{tasks.length ? 'No task matches.' : <>No tasks yet. Press <Keys of="n" /> and write the first one.</>}</p>}
           </div>
-        ) : prefs.view === 'list' ? (
-          <div className="tm-list">{shown.map(card)}{!shown.length && <p className="tm-hint">{tasks.length ? 'No task matches.' : 'No tasks yet.'}</p>}</div>
         ) : (
-          <Month month={month} grid={grid} today={today} tasks={shown} events={prefs.calendar && linked ? monthly : []} onMonth={setMonth} onOpen={setEdit} onNew={(due) => setEdit({ due })} />
+          <Month month={month} grid={grid} today={today} tasks={shown} events={prefs.calendar && linked ? monthly : []} onMonth={setMonth} onOpen={setOpened} onNew={(due) => newTask({ due })} />
         )}
       </main>
-      {prefs.calendar && <CalendarPanel linked={linked} err={calErr} events={week} today={today} onError={onError} onChanged={() => setCalN((n) => n + 1)} />}
-      {edit && <TaskDialog task={'id' in edit ? edit : null} due={edit.due} team={team} onClose={() => setEdit(null)}
-        onSaved={(t) => { put(t); setEdit(null); }} onDeleted={(id) => { changes.current++; setTasks((l) => l && l.filter((t) => t.id !== id)); setEdit(null); }} />}
+
+      {openTask ? <TaskPanel key={openTask.id} t={openTask} team={team} today={today} saving={store.saving} acts={acts}
+        onChange={(c) => edit(openTask.id, c, !('title' in c || 'notes' in c || 'checklist' in c))} onStatus={(s) => setStatus(openTask, s)} onDelete={() => remove(openTask)} onClose={closePanel} />
+        : prefs.calendar && <CalendarPanel linked={linked} err={calErr} events={week} today={today} onError={onError} onChanged={() => setCalN((n) => n + 1)} />}
+
+      {menu && menuTask && (
+        <Popover key={menu.kind + menu.id} anchor={menu.at} label={{ status: 'Status', priority: 'Priority', due: 'Due date', assign: 'Assign to' }[menu.kind]} onClose={() => setMenu(null)}>
+          {menu.kind === 'status' && <Menu items={STATUSES.map((s, i) => ({ id: s, label: STATUS[s], hint: String(i + 1) }))} value={menuTask.status} onPick={(status) => picked({ status })} />}
+          {menu.kind === 'priority' && <Menu items={PRIORITIES.map((p, i) => ({ id: p, label: PRIORITY[p], hint: String(i + 1) }))} value={menuTask.priority} onPick={(priority) => picked({ priority })} />}
+          {menu.kind === 'due' && <DuePicker due={menuTask.due} time={menuTask.due_time} today={today} onPick={(due, due_time) => picked({ due, due_time })} />}
+          {menu.kind === 'assign' && <Assign t={menuTask} team={team} onDone={(c) => { if (c) change(menuTask, c); }} say={say} />}
+        </Popover>
+      )}
+      {dialog === 'keys' && <KeysDialog groups={KEYS} onClose={() => setDialog(null)} />}
+      {dialog === 'find' && <Find tasks={tasks ?? []} today={today} onOpen={jump} onClose={() => setDialog(null)} actions={[
+        ['New task', 'n', () => newTask()], ['Show as a list', '', () => set({ view: 'list' })], ['Show as a board', '', () => set({ view: 'board' })], ['Show the month', '', () => set({ view: 'month' })],
+        ['Only my tasks', 'i', () => setWho('mine')], ['All tasks', '', () => setWho('')], ['Undo', 'ctrl+z', store.undo], ['Keyboard shortcuts', '?', () => setDialog('keys')],
+      ]} />}
     </div>
   );
 }
 
-function Card({ t, team, today, onOpen, onMove }: { t: Task; team: People; today: string; onOpen: () => void; onMove: (s: Status) => void }) {
-  const done = t.checklist.filter((c) => c.done).length;
+/** The people of a task. They are saved when the picker closes, as one change. */
+function Assign({ t, team, onDone, say }: { t: Task; team: PageTools['team']; onDone: (c: Change | null) => void; say: PageTools['say'] }) {
+  const [v, setV] = useState({ everyone: t.everyone, assignees: t.assignees });
+  const last = useRef({ v, onDone });
+  useEffect(() => { last.current = { v, onDone }; });
+  useEffect(() => () => {
+    const { v: x, onDone: done } = last.current;       // read as it closes
+    if (x.everyone || x.assignees.length) done({ everyone: x.everyone, assignees: x.everyone ? [] : x.assignees });
+    else say('A task needs at least one person. It was not changed.');
+  }, [say]);
+  return <PeoplePicker people={team.people} value={v.assignees} onChange={(assignees) => setV((x) => ({ ...x, assignees }))} all={{ on: v.everyone, set: (everyone) => setV((x) => ({ ...x, everyone })) }} />;
+}
+
+function Column({ status, n, children, onDrop, onNew }: { status: Status; n: number; children: ReactNode; onDrop: (id: string) => void; onNew: () => void }) {
+  const [over, setOver] = useState(false);
   return (
-    <article className="tm-card" data-done={t.status === 'done' || undefined} draggable onDragStart={(e) => { e.dataTransfer.setData('text/plain', t.id); e.dataTransfer.effectAllowed = 'move'; }}>
-      <button type="button" className="tm-card-title" onClick={onOpen}>{t.title}</button>
-      <div className="tm-card-meta">
-        <span className="tm-chip" data-color={{ high: 'red', medium: 'yellow', low: 'grey' }[t.priority]}>{PRIORITY[t.priority]}</span>
-        {t.due && <span className={t.due < today && t.status !== 'done' ? 'tm-red' : undefined}>{dueText(t, today)}</span>}
-        {t.checklist.length > 0 && <span>{done} of {t.checklist.length} done</span>}
-        <span className="tm-avatars">{t.everyone ? <span className="tm-avatar tm-avatar-all" title="All team">All</span> : t.assignees.slice(0, 4).map((e) => <Avatar key={e} email={e} people={team.people} />)}{t.assignees.length > 4 && <small>+{t.assignees.length - 4}</small>}</span>
-        <select className="tm-pill" data-color={{ todo: 'grey', doing: 'blue', done: 'green' }[t.status]} aria-label={`Status of ${t.title}`} value={t.status} onChange={(e) => onMove(e.target.value as Status)}>
-          {STATUSES.map((s) => <option key={s} value={s}>{STATUS[s]}</option>)}
-        </select>
+    <section aria-label={STATUS[status]} className="tm-col" data-over={over || undefined} onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
+      onDrop={(e) => { e.preventDefault(); setOver(false); onDrop(e.dataTransfer.getData('text/plain')); }}>
+      <h2>{STATUS[status]} <small>{n}</small></h2>
+      {children}
+      {status !== 'done' && <button type="button" className="tm-colnew" onClick={onNew}>+ New task</button>}
+    </section>
+  );
+}
+
+/** Find a task, or something to do, by typing a part of its name. */
+function Find({ tasks, today, actions, onOpen, onClose }: { tasks: Task[]; today: string; actions: [string, string, () => void][]; onOpen: (id: string) => void; onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const s = q.trim().toLowerCase();
+  const found: { key: string; name: string; hint: ReactNode; run: () => void }[] = [
+    ...(s ? tasks.filter((t) => t.title.toLowerCase().includes(s)).sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done')).slice(0, 8)
+      .map((t) => ({ key: t.id, name: t.title, hint: <small>{t.status === 'done' ? 'Done' : groupOf(t, today)}</small>, run: () => onOpen(t.id) })) : []),
+    ...actions.filter(([n]) => n.toLowerCase().includes(s)).map(([name, k, f]) => ({ key: name, name, hint: k && <Keys of={k} />, run: () => { onClose(); setTimeout(f); } })),
+  ];
+  const cur = Math.min(at, found.length - 1);
+  return (
+    <Dialog title="Find a task or an action" onClose={onClose}>
+      <input autoFocus className="tm-input" role="combobox" aria-expanded="true" aria-controls="tm-found" aria-activedescendant={found[cur] ? `tm-found-${cur}` : undefined} aria-label="Find" placeholder="Type a task or an action" value={q}
+        onChange={(e) => { setQ(e.target.value); setAt(0); }}
+        onKeyDown={(e) => {
+          const n = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+          if (n && found.length) { e.preventDefault(); setAt((cur + n + found.length) % found.length); } else if (e.key === 'Enter') { e.preventDefault(); found[cur]?.run(); }
+        }} />
+      <div id="tm-found" role="listbox" aria-label="Results" className="tm-options tm-found">
+        {found.map((f, i) => <button key={f.key} id={`tm-found-${i}`} type="button" role="option" tabIndex={-1} aria-selected={i === cur} onPointerMove={() => setAt(i)} onClick={f.run}><span>{f.name}</span>{f.hint}</button>)}
+        {!found.length && <p className="tm-hint">Nothing found.</p>}
       </div>
-    </article>
+    </Dialog>
   );
 }
 
 function Month({ month, grid, today, tasks, events, onMonth, onOpen, onNew }: {
-  month: string; grid: string[]; today: string; tasks: Task[]; events: CalEvent[]; onMonth: (m: string) => void; onOpen: (t: Task) => void; onNew: (due: string) => void;
+  month: string; grid: string[]; today: string; tasks: Task[]; events: CalEvent[]; onMonth: (m: string) => void; onOpen: (id: string) => void; onNew: (due: string) => void;
 }) {
   const step = (n: number) => { const d = day(month); d.setMonth(d.getMonth() + n); onMonth(iso(d)); };
+  const [pick, setPick] = useState(today);              // on a phone the day's tasks are listed under the month
+  const of = (d: string): ReactNode => (
+    <>
+      {tasks.filter((t) => t.due === d).map((t) => <button key={t.id} type="button" className="tm-daytask" data-done={t.status === 'done' || undefined} title={t.title} onClick={() => onOpen(t.id)}>{t.due_time ? `${t.due_time} ` : ''}{t.title}</button>)}
+      {events.filter((e) => eventOn(e, d)).map((e) => <EventLink key={e.id} e={e} className="tm-dayevent">{e.all_day ? '' : `${eventTime(e)} `}{e.title}</EventLink>)}
+    </>
+  );
   return (
     <section aria-label="Month" className="tm-month">
       <div className="tm-bar">
         <button type="button" className="tm-btn" aria-label="Previous month" onClick={() => step(-1)}>←</button>
         <h2 aria-live="polite">{day(month).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h2>
         <button type="button" className="tm-btn" aria-label="Next month" onClick={() => step(1)}>→</button>
-        <button type="button" className="tm-btn" onClick={() => onMonth(today.slice(0, 8) + '01')}>Today</button>
+        <button type="button" className="tm-btn" onClick={() => { onMonth(today.slice(0, 8) + '01'); setPick(today); }}>Today</button>
       </div>
       <div className="tm-days">
         {grid.slice(0, 7).map((d) => <div key={d} className="tm-dow">{day(d).toLocaleDateString(undefined, { weekday: 'short' })}</div>)}
         {grid.map((d) => (
-          <div key={d} className="tm-day" data-out={d.slice(0, 7) !== month.slice(0, 7) || undefined} data-today={d === today || undefined}>
-            <button type="button" className="tm-daynum" aria-label={`New task on ${showDay(d)}`} onClick={() => onNew(d)}>{+d.slice(8)}</button>
-            {tasks.filter((t) => t.due === d).map((t) => <button key={t.id} type="button" className="tm-daytask" data-done={t.status === 'done' || undefined} title={t.title} onClick={() => onOpen(t)}>{t.due_time ? `${t.due_time} ` : ''}{t.title}</button>)}
-            {events.filter((e) => eventOn(e, d)).map((e) => <EventLink key={e.id} e={e} className="tm-dayevent">{e.all_day ? '' : `${eventTime(e)} `}{e.title}</EventLink>)}
+          <div key={d} className="tm-day" data-out={d.slice(0, 7) !== month.slice(0, 7) || undefined} data-today={d === today || undefined} data-pick={d === pick || undefined}>
+            <button type="button" className="tm-daynum" aria-label={`New task on ${showDay(d)}`} onClick={() => { setPick(d); if (!matchMedia('(max-width: 760px)').matches) onNew(d); }}>{+d.slice(8)}</button>
+            {of(d)}
           </div>
         ))}
       </div>
+      <div className="tm-agenda"><h2>{showDay(pick)}</h2>{of(pick)}<button type="button" className="tm-btn" onClick={() => onNew(pick)}>New task on this day</button></div>
     </section>
   );
 }
@@ -248,69 +429,5 @@ function CalendarPanel({ linked, err, events, today, onError, onChanged }: {
           </>
         )}
     </aside>
-  );
-}
-
-function TaskDialog({ task, due, team, onClose, onSaved, onDeleted }: {
-  task: Task | null; due: string | null; team: People; onClose: () => void; onSaved: (t: Task) => void; onDeleted: (id: string) => void;
-}) {
-  const [f, setF] = useState<TaskFields>(() => task ? {
-    title: task.title, notes: task.notes, status: task.status, priority: task.priority, due: task.due, due_time: task.due_time, tz: task.tz,
-    checklist: task.checklist, everyone: task.everyone, assignees: task.assignees,
-  } : { title: '', notes: '', status: 'todo', priority: 'medium', due, due_time: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', checklist: [], everyone: false, assignees: [] });
-  const [item, setItem] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const locked = !!task && !task.can_edit;          // an assignee changes the status and the checklist only
-  const set = (p: Partial<TaskFields>) => setF((x) => ({ ...x, ...p }));
-  const addItem = () => { if (item.trim()) { set({ checklist: [...f.checklist, { text: item.trim(), done: false }] }); setItem(''); } };
-  const run = (call: Promise<void>) => { setBusy(true); setErr(''); call.catch((e) => { setErr(errorText(e)); setBusy(false); }); };
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!f.everyone && !f.assignees.length) { setErr('Choose who the task is for.'); return; }
-    const checklist = [...f.checklist, ...(item.trim() ? [{ text: item.trim(), done: false }] : [])].filter((c) => c.text.trim());
-    const all = { ...f, checklist };
-    run((task ? teamApi.editTask(task.id, locked ? { status: f.status, checklist } : all) : teamApi.createTask(all)).then(onSaved));
-  };
-  return (
-    <Dialog title={task ? 'Task' : 'New task'} onClose={onClose} wide>
-      <form className="tm-form" onSubmit={submit}>
-        <div className="tm-cols">
-          <div className="tm-form">
-            <label className="tm-field"><span>Title</span><input autoFocus={!task} className="tm-input" required maxLength={300} disabled={locked} value={f.title} onChange={(e) => set({ title: e.target.value })} /></label>
-            <label className="tm-field"><span>Notes</span><textarea className="tm-input" rows={4} maxLength={5000} disabled={locked} value={f.notes} onChange={(e) => set({ notes: e.target.value })} /></label>
-            <div className="tm-two">
-              <label className="tm-field"><span>Status</span><select className="tm-input" value={f.status} onChange={(e) => set({ status: e.target.value as Status })}>{STATUSES.map((s) => <option key={s} value={s}>{STATUS[s]}</option>)}</select></label>
-              <label className="tm-field"><span>Priority</span><select className="tm-input" disabled={locked} value={f.priority} onChange={(e) => set({ priority: e.target.value as Priority })}>{(Object.keys(PRIORITY) as Priority[]).map((p) => <option key={p} value={p}>{PRIORITY[p]}</option>)}</select></label>
-              <label className="tm-field"><span>Due date</span><input type="date" className="tm-input" max="2200-12-31" disabled={locked} value={f.due ?? ''} onChange={(e) => set({ due: e.target.value || null, ...(e.target.value ? {} : { due_time: null }) })} /></label>
-              <label className="tm-field"><span>Time (optional)</span><input type="time" className="tm-input" disabled={locked || !f.due} value={f.due_time ?? ''} onChange={(e) => set({ due_time: e.target.value.slice(0, 5) || null })} /></label>
-            </div>
-            {f.due_time && <p className="tm-hint">Time zone: {f.tz}</p>}
-            <fieldset className="tm-field"><legend>Checklist</legend>
-              {f.checklist.map((c, i) => (
-                <div key={i} className="tm-optrow">
-                  <input type="checkbox" className="tm-box" aria-label={`Done: ${c.text}`} checked={c.done} onChange={(e) => set({ checklist: f.checklist.map((x, j) => (j === i ? { ...x, done: e.target.checked } : x)) })} />
-                  <input className="tm-input" aria-label={`Item ${i + 1}`} maxLength={300} value={c.text} onChange={(e) => set({ checklist: f.checklist.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })} />
-                  <button type="button" className="tm-icon" aria-label={`Remove ${c.text}`} onClick={() => set({ checklist: f.checklist.filter((_, j) => j !== i) })}>×</button>
-                </div>
-              ))}
-              {f.checklist.length < 50 && <div className="tm-optrow"><input className="tm-input" placeholder="Add an item" aria-label="New checklist item" maxLength={300} value={item} onChange={(e) => setItem(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } }} />
-                <button type="button" className="tm-btn" disabled={!item.trim()} onClick={addItem}>Add</button></div>}
-            </fieldset>
-          </div>
-          <div className="tm-field"><span>Assign to</span>
-            {locked ? <ul className="tm-names">{task!.everyone ? <li>All team</li> : task!.assignees.map((e) => <li key={e}>{personName(team.people, e)}</li>)}</ul>
-              : <PeoplePicker people={team.people} value={f.assignees} onChange={(assignees) => set({ assignees })} all={{ on: f.everyone, set: (everyone) => set({ everyone }) }} />}
-            {task && <p className="tm-hint">Made by {task.created_by === team.me ? 'you' : personName(team.people, task.created_by)}.{locked && ' You can change the status and the checklist.'}</p>}
-          </div>
-        </div>
-        {err && <p role="alert" className="tm-err">{err}</p>}
-        <div className="tm-actions">
-          {task?.can_edit && <button type="button" className="tm-btn tm-danger tm-left" disabled={busy} onClick={() => { if (confirm('Delete this task for everyone?')) run(teamApi.deleteTask(task.id).then(() => onDeleted(task.id))); }}>Delete</button>}
-          <button type="button" className="tm-btn" onClick={onClose}>Cancel</button>
-          <button type="submit" className="tm-btn tm-dark" disabled={busy || !f.title.trim()}>{task ? 'Save' : 'Add task'}</button>
-        </div>
-      </form>
-    </Dialog>
   );
 }

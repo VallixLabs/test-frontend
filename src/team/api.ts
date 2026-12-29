@@ -31,9 +31,19 @@ export type TaskFields = {
 export type Task = TaskFields & { id: string; created_by: string; created_at: string; updated_at: string; can_edit: boolean };
 export type CalEvent = { id: string; title: string; start: string; end: string; all_day: boolean; url: string | null };
 
+/** What was last read, so a page opens with it at once and then reads again. Kept for this tab only, and emptied at
+ *  sign-out or when the session is refused. */
+const CACHE = 'vallix.team:';
+export const cache = {
+  get<T>(key: string): T | null { try { return JSON.parse(sessionStorage.getItem(CACHE + key) ?? 'null') as T | null; } catch { return null; } },
+  set(key: string, v: unknown) { try { sessionStorage.setItem(CACHE + key, JSON.stringify(v)); } catch { /* full or refused: the page only opens slower */ } },
+  clear() { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith(CACHE)) sessionStorage.removeItem(k); } catch { /* as above */ } },
+};
+
 const get = async <T>(path: string) => (await request('/api/team' + path)).json() as Promise<T>;
-async function post<T = void>(path: string, body: unknown = {}): Promise<T> {
-  const r = await request('/api/team' + path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+/** `last`: may be sent as the page is being left, so the browser must finish it. */
+async function post<T = void>(path: string, body: unknown = {}, last = false): Promise<T> {
+  const r = await request('/api/team' + path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, keepalive: last });
   return (r.status === 204 ? undefined : await r.json()) as T;
 }
 
@@ -47,15 +57,18 @@ export const teamApi = {
   deleteDatabase: (id: string) => post(`/databases/${id}/delete`),
   addColumn: (id: string, c: { name: string; type: ColumnType; options: OptionDraft[] }) => post<Column>(`/databases/${id}/columns`, c),
   editColumn: (id: string, col: string, c: { name?: string; options?: OptionDraft[] }) => post<Column>(`/databases/${id}/columns/${col}`, c),
+  /** `before`: the column or row it goes in front of, null for the end. */
+  moveColumn: (id: string, col: string, before: string | null) => post<{ order: string[] }>(`/databases/${id}/columns/${col}/move`, { before }),
+  moveRow: (id: string, row: string, before: string | null) => post(`/databases/${id}/rows/${row}/move`, { before }),
   deleteColumn: (id: string, col: string) => post(`/databases/${id}/columns/${col}/delete`),
   addRow: (id: string) => post<Row>(`/databases/${id}/rows`),
   editRow: (id: string, row: string, cells: Record<string, CellValue>) => post<Row>(`/databases/${id}/rows/${row}`, { cells }),
-  deleteRow: (id: string, row: string) => post(`/databases/${id}/rows/${row}/delete`),
+  deleteRow: (id: string, row: string) => post(`/databases/${id}/rows/${row}/delete`, {}, true),
 
   tasks: () => get<{ tasks: Task[] }>('/tasks').then((r) => r.tasks),
   createTask: (t: TaskFields) => post<Task>('/tasks', t),
   editTask: (id: string, t: Partial<TaskFields>) => post<Task>(`/tasks/${id}`, t),
-  deleteTask: (id: string) => post(`/tasks/${id}/delete`),
+  deleteTask: (id: string) => post(`/tasks/${id}/delete`, {}, true),
 
   calendar: (from: string, to: string) => get<{ connected: boolean; events: CalEvent[] }>(`/calendar?${new URLSearchParams({ from, to })}`),
   syncCalendar: () => post<{ failed: number }>('/calendar/sync'),
