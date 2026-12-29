@@ -121,11 +121,11 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 }
 
 /** A small panel by `anchor`, above everything and kept on the screen as the page scrolls or the panel grows. Closes on
- *  Escape or a click outside. */
-export function Popover({ anchor, onClose, children, label }: { anchor: HTMLElement; onClose: () => void; children: ReactNode; label: string }) {
+ *  Escape or a click outside. After Escape the focus goes to the anchor, or where `back` puts it. */
+export function Popover({ anchor, onClose, back, children, label }: { anchor: HTMLElement; onClose: () => void; back?: () => void; children: ReactNode; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  useEffect(() => { close.current = onClose; });
+  const close = useRef({ onClose, back });
+  useEffect(() => { close.current = { onClose, back }; });
   useLayoutEffect(() => {
     const pop = ref.current!;
     const place = () => {
@@ -144,8 +144,8 @@ export function Popover({ anchor, onClose, children, label }: { anchor: HTMLElem
     return () => { grown.disconnect(); document.removeEventListener('scroll', place, true); removeEventListener('resize', place); };
   }, [anchor]);
   useEffect(() => {
-    const down = (e: Event) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) close.current(); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close.current(); anchor.focus(); } };
+    const down = (e: Event) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) close.current.onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); close.current.onClose(); if (close.current.back) close.current.back(); else anchor.focus(); } };
     document.addEventListener('pointerdown', down);
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('pointerdown', down); document.removeEventListener('keydown', key); };

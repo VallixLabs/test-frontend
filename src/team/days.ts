@@ -1,4 +1,4 @@
-import type { CalEvent, Task } from './api';
+import type { CalEvent } from './api';
 
 /** Days as local YYYY-MM-DD strings, which compare in order. */
 export const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -14,14 +14,3 @@ export const dueText = (due: string, time: string | null, today: string) =>
 const eventDays = (e: CalEvent): [string, string] => (e.all_day ? [e.start, plus(e.end, -1)] : [iso(new Date(e.start)), iso(new Date(e.end))]);
 export const eventOn = (e: CalEvent, d: string) => { const [a, b] = eventDays(e); return a <= d && d <= (b < a ? a : b); };
 export const eventTime = (e: CalEvent) => (e.all_day ? 'All day' : new Date(e.start).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
-
-/** The list's sections, in order. */
-export const GROUPS = ['Overdue', 'Today', 'Tomorrow', 'Next 7 days', 'Later', 'No date', 'Done'] as const;
-export function groupOf(t: Task, today: string): (typeof GROUPS)[number] {
-  if (t.status === 'done') return 'Done';
-  if (!t.due) return 'No date';
-  if (t.due < today) return 'Overdue';
-  if (t.due === today) return 'Today';
-  if (t.due === plus(today, 1)) return 'Tomorrow';
-  return t.due <= plus(today, 7) ? 'Next 7 days' : 'Later';
-}

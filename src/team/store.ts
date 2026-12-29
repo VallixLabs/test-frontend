@@ -79,9 +79,9 @@ export function useTasks(me: string, onError: (e: unknown) => void, say: Say) {
     return back;
   }, [send, show]);
 
-  /** Returns the page's id of the new task. When the server refuses it, the task goes and `refused` is told. */
-  const add = useCallback((f: TaskFields, refused: () => void): string => {
-    const id = crypto.randomUUID(), at = new Date().toISOString();
+  /** Add a task under the page's own `id`. When the server refuses it, the task goes and `refused` gets it back. */
+  const add = useCallback((id: string, f: TaskFields, refused: (t: Task) => void) => {
+    const at = new Date().toISOString();
     show((l) => [...l, { ...f, id, created_by: me, created_at: at, updated_at: at, can_edit: true }]);
     let made: (sid: string) => void, not: (e: unknown) => void;
     const sid = new Promise<string>((a, b) => { made = a; not = b; });
@@ -92,12 +92,14 @@ export function useTasks(me: string, onError: (e: unknown) => void, say: Say) {
         s.page.set(t.id, id); made(t.id);
         return t;
       } catch (e) {
-        not(e); show((l) => l.filter((x) => x.id !== id)); refused();
+        not(e);
+        const t = now.current?.find((x) => x.id === id);
+        show((l) => l.filter((x) => x.id !== id));
+        if (t) refused(t);
         throw e;
       }
     }, true);
     s.server.set(id, sid);
-    return id;
   }, [me, send, show, s]);
 
   const undo = useCallback(() => {
