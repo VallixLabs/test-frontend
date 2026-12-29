@@ -10,11 +10,16 @@ import Benchmarks from './site/Benchmarks';
 import WhoWeAre from './site/WhoWeAre';
 import BlogPost from './site/BlogPost';
 
+/** The team's own pages: loaded only when opened, so the public site does not carry them. */
+const TrackerPage = lazy(() => import('./team/TrackerPage'));
+const TaskPage = lazy(() => import('./team/TaskPage'));
+
 /** The chart library's gallery, on the dev server only (not in the production build). */
 const ChartGallery = import.meta.env.DEV ? lazy(() => import('./site/charts/Gallery')) : null;
 
 /**
  * The landing page, "Who we are", research and its blog posts (/blog/<slug>), benchmarks, the playground, the sign-in page at /login ("Get access") and the Studio behind it.
+ * /tracker and /task are the team's own pages (src/team): they need a sign-in with a team account.
  * The backend returns to /workbench after Google sign-in (its only allowed return path): on to the Studio, or back to /login
  * with ?auth=<reason> when it refused. Anything else falls back to the landing page.
  */
@@ -29,6 +34,8 @@ export default function App() {
         <Route path="/playground" element={<Playground />} />
         <Route path="/login" element={<SignInPage />} />
         <Route path="/studio" element={<StudioPage />} />
+        <Route path="/tracker" element={<Suspense fallback={null}><TrackerPage /></Suspense>} />
+        <Route path="/task" element={<Suspense fallback={null}><TaskPage /></Suspense>} />
         <Route path="/workbench" element={<AfterSignIn />} />
         {ChartGallery && <Route path="/charts" element={<Suspense fallback={null}><ChartGallery /></Suspense>} />}
         <Route path="*" element={<Home />} />

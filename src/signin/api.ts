@@ -46,12 +46,16 @@ export type Product = 'tvarit' | 'anvayah';
  * when the user has no Anvayah (credits are Anvayah's). */
 export type Me = { email: string; name: string; picture: string | null; products?: Product[]; credits?: Credits };
 
+/** Where a finished sign-in may return to (the backend's NEXT_PATHS): the Studio's entrance and the team's pages. */
+export type NextPath = '/workbench' | '/tracker' | '/task';
+export const nextPath = (v: string | null): NextPath => (v === '/tracker' || v === '/task' ? v : '/workbench');
+
 /**
- * Sign-in is a full-page navigation: the backend redirects to Google and back. The backend only returns to
- * `/workbench` after sign-in (its NEXT_PATHS allowlist); that route forwards to the Studio.
+ * Sign-in is a full-page navigation: the backend redirects to Google and back. The backend only returns to the
+ * paths above; `/workbench` forwards to the Studio.
  */
-export function signInUrl(): string {
-  return `${API_BASE}/auth/google/login?next=${encodeURIComponent('/workbench')}`;
+export function signInUrl(next: NextPath = '/workbench'): string {
+  return `${API_BASE}/auth/google/login?next=${encodeURIComponent(next)}`;
 }
 
 /** One API call. Throws UnauthorizedError (401), ApiError (any other non-2xx) or UnreachableError. */

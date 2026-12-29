@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { LoginArt } from '../site/fx/login-art.js';
 import { Logo } from '../site/Logo';
 import { usePageMeta } from '../site/seo';
-import { api, signInUrl, UnauthorizedError, type Me } from './api';
+import { api, nextPath, signInUrl, UnauthorizedError, type Me } from './api';
 
 /**
  * Sign in / create an account, ported from the Claude Design file `Login.dc.html`. "Get access" opens it at /login.
@@ -12,7 +12,7 @@ import { api, signInUrl, UnauthorizedError, type Me } from './api';
  * Only Google is wired: it is a full-page navigation to the backend, which runs the OpenID Connect flow, checks
  * the account against its allowlist and returns to /workbench (its only allowed return path): that route forwards
  * to the Studio, or here with ?auth=<reason> when the backend refused. Someone already signed in goes straight on
- * to the Studio. GitHub and email + password have no backend yet: the form validates, but nothing is sent
+ * to the Studio. The team's pages (/tracker, /task) send people here with ?next=<path> and get them back. GitHub and email + password have no backend yet: the form validates, but nothing is sent
  * anywhere, and the page says so.
  */
 
@@ -53,6 +53,8 @@ export default function SignInPage() {
     const v = new URLSearchParams(location.search).get('auth');
     return isProblem(v) ? v : null;
   });
+  const [next] = useState(() => nextPath(new URLSearchParams(location.search).get('next')));
+  const goTo = next === '/workbench' ? '/studio' : next;
   useEffect(() => {
     if (location.pathname !== '/login' || location.search) navigate('/login', { replace: true });
   }, [location.pathname, location.search, navigate]);
@@ -62,10 +64,10 @@ export default function SignInPage() {
   useEffect(() => {
     let alive = true;
     api.me()
-      .then((me) => { if (alive) { setAuth({ kind: 'signedIn', me }); navigate('/studio', { replace: true }); } })
+      .then((me) => { if (alive) { setAuth({ kind: 'signedIn', me }); navigate(goTo, { replace: true }); } })
       .catch((e) => { if (alive) setAuth(e instanceof UnauthorizedError ? { kind: 'signedOut' } : { kind: 'unreachable' }); });
     return () => { alive = false; };
-  }, [attempt, navigate]);
+  }, [attempt, navigate, goTo]);
 
   // ---- the illustration (design: login-art.js), only while the art panel is on screen
   const artRef = useRef<HTMLDivElement>(null);
@@ -141,8 +143,8 @@ export default function SignInPage() {
           <div className="vx-login-card">
             {auth.kind === 'signedIn' ? (
               <div role="status" className="vx-login-note" data-tone="ok">
-                <span>Signed in as {auth.me.email}. Opening Studio…</span>
-                <Link to="/studio" replace>Open Studio</Link>
+                <span>Signed in as {auth.me.email}. Opening {goTo === '/studio' ? 'Studio' : 'the page'}…</span>
+                <Link to={goTo} replace>Open {goTo === '/studio' ? 'Studio' : 'the page'}</Link>
               </div>
             ) : (
               <>
@@ -167,7 +169,7 @@ export default function SignInPage() {
                 )}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <a href={signInUrl()} className="vx-login-oauth">
+                  <a href={signInUrl(next)} className="vx-login-oauth">
                     <GoogleMark />
                     <span>{up ? 'Sign up with Google' : 'Continue with Google'}</span>
                   </a>

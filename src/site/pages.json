@@ -39,6 +39,16 @@
       "description": "The Vallix Labs Studio: bake a model for your table with Valli and predict with Tvarita.",
       "noindex": true
     },
+    "/tracker": {
+      "title": "Tracker | Vallix Labs",
+      "description": "The Vallix Labs team's databases.",
+      "noindex": true
+    },
+    "/task": {
+      "title": "Tasks | Vallix Labs",
+      "description": "The Vallix Labs team's tasks.",
+      "noindex": true
+    },
     "/workbench": {
       "title": "Sign in | Vallix Labs",
       "description": "Sign in to Vallix Labs.",
