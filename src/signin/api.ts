@@ -58,6 +58,17 @@ export function signInUrl(next: NextPath = '/workbench'): string {
   return `${API_BASE}/auth/google/login?next=${encodeURIComponent(next)}`;
 }
 
+/** GitHub sign-in is the same kind of full-page navigation, to the backend's GitHub route. */
+export function githubSignInUrl(next: NextPath = '/workbench'): string {
+  return `${API_BASE}/auth/github/login?next=${encodeURIComponent(next)}`;
+}
+
+/** Which ways to sign in the backend has set up (Google is always on). */
+export type Methods = { google: boolean; github: boolean; email: boolean };
+
+/** The waiting page's question to the backend: has the e-mailed link been used (on this or another device) yet? */
+export type EmailStatus = { status: 'pending' | 'ok' | 'denied' | 'gone' | 'failed'; next?: string };
+
 /** One API call. Throws UnauthorizedError (401), ApiError (any other non-2xx) or UnreachableError. */
 export async function request(path: string, init?: RequestInit): Promise<Response> {
   let res: Response;
@@ -89,4 +100,10 @@ export const api = {
   /** The signed-in account; throws UnauthorizedError when signed out. */
   me: async () => (await request('/api/me')).json() as Promise<Me>,
   logout: async () => { await request('/auth/logout', { method: 'POST' }); },
+  methods: async () => (await request('/auth/methods')).json() as Promise<Methods>,
+  /** Ask for a sign-in link by e-mail. The answer is the same for every address. The waiting cookie is set by the backend. */
+  emailStart: async (email: string) => {
+    await request('/auth/email/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+  },
+  emailPoll: async () => (await request('/auth/email/poll', { method: 'POST' })).json() as Promise<EmailStatus>,
 };

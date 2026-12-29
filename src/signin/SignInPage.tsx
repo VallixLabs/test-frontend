@@ -4,39 +4,37 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { LoginArt } from '../site/fx/login-art.js';
 import { Logo } from '../site/Logo';
 import { usePageMeta } from '../site/seo';
-import { api, nextPath, signInUrl, UnauthorizedError, type Me } from './api';
+import { ApiError, api, githubSignInUrl, nextPath, signInUrl, UnauthorizedError, type Me, type Methods } from './api';
 
 /**
  * Sign in / create an account, ported from the Claude Design file `Login.dc.html`. "Get access" opens it at /login.
  *
- * Only Google is wired: it is a full-page navigation to the backend, which runs the OpenID Connect flow, checks
- * the account against its allowlist and returns to /workbench (its only allowed return path): that route forwards
- * to the Studio, or here with ?auth=<reason> when the backend refused. Someone already signed in goes straight on
- * to the Studio. The team's pages (/tracker, /task) send people here with ?next=<path> and get them back. GitHub and email + password have no backend yet: the form validates, but nothing is sent
- * anywhere, and the page says so.
+ * Three ways in, all ending in the same account when the verified address is the same:
+ *   Google and GitHub  full-page navigations to the backend, which runs the OAuth flow, checks the account against its
+ *                      allowlist and returns to /workbench (or a team page): that route forwards to the Studio, or here with
+ *                      ?auth=<reason> when the backend refused. GitHub shows only when the backend has it set up.
+ *   An e-mailed link   no password. The page asks for a link, then waits and asks the backend every two seconds whether it was
+ *                      used. The link may be opened on ANOTHER device: its page offers "sign in the other device", and this
+ *                      page then signs in. Shows only when the backend can send mail.
+ * Someone already signed in goes straight on. The team's pages (/tracker, /task) send people here with ?next=<path>.
  */
 
 type Mode = 'signin' | 'signup';
 
 /** Why the last sign-in did not work, as reported by the backend's redirect (`?auth=...`). */
-type AuthProblem = 'denied' | 'failed' | 'error' | 'expired';
+type AuthProblem = 'denied' | 'failed' | 'error' | 'expired' | 'noemail';
 
 const PROBLEM_TEXT: Record<AuthProblem, string> = {
-  denied: 'That Google account does not have access yet. We have sent your request to our team, and you will get an email as soon as you are in.',
+  denied: 'That account does not have access yet. We have sent your request to our team, and you will get an email as soon as you are in.',
   failed: 'Sign-in did not complete (it may have taken too long or been cancelled). Please try again.',
   error: 'Sign-in failed on our side. Please try again in a minute.',
   expired: 'Your session ended. Sign in again to continue.',
+  noemail: 'Your GitHub account has no verified primary email. Verify one on GitHub, then try again, or use another way to sign in.',
 };
 
-const isProblem = (v: unknown): v is AuthProblem => v === 'denied' || v === 'failed' || v === 'error' || v === 'expired';
+const isProblem = (v: unknown): v is AuthProblem => v === 'denied' || v === 'failed' || v === 'error' || v === 'expired' || v === 'noemail';
 
 type Auth = { kind: 'checking' } | { kind: 'signedIn'; me: Me } | { kind: 'signedOut' } | { kind: 'unreachable' };
-
-const NOT_YET = {
-  email: { signin: 'Email sign-in isn’t available yet. Continue with Google for now.', signup: 'Creating an account with email isn’t available yet. Sign up with Google for now.' },
-  github: 'GitHub sign-in isn’t available yet. Continue with Google for now.',
-  forgot: 'Password reset comes with email sign-in, which isn’t available yet.',
-};
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -88,35 +86,72 @@ export default function SignInPage() {
     return () => { alive = false; art?.destroy(); };
   }, [wide]);
 
-  // ---- the form (front end only for now)
+  // ---- which ways to sign in the backend has on (Google always)
+  const [methods, setMethods] = useState<Methods | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.methods().then((m) => { if (alive) setMethods(m); }).catch(() => { if (alive) setMethods({ google: true, github: false, email: false }); });
+    return () => { alive = false; };
+  }, [attempt]);
+
+  // ---- the e-mailed link
   const [mode, setMode] = useState<Mode>('signin');
-  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [show, setShow] = useState(false);
   const [tried, setTried] = useState(false);
   const [note, setNote] = useState('');
+  const [sentTo, setSentTo] = useState<string | null>(null);   // a link was asked for: this page is waiting for it to be used
+  const [busy, setBusy] = useState(false);
+  const [emailProblem, setEmailProblem] = useState('');
   const up = mode === 'signup';
+  const emailErr = tried && !EMAIL_RE.test(email.trim()) ? (email.trim() ? 'Enter a valid email address.' : 'Enter your email.') : '';
 
-  const errors = () => {
-    const e: { name?: string; email?: string; password?: string } = {};
+  const pick = (m: Mode) => { setMode(m); setTried(false); setNote(''); setEmailProblem(''); };
+  const sendLink = async (ev?: FormEvent) => {
+    ev?.preventDefault();
+    setTried(true); setNote(''); setEmailProblem('');
     const em = email.trim();
-    if (up && !name.trim()) e.name = 'Enter your name.';
-    if (!em) e.email = 'Enter your email.';
-    else if (!EMAIL_RE.test(em)) e.email = 'Enter a valid email address.';
-    if (!password) e.password = up ? 'Choose a password.' : 'Enter your password.';
-    else if (up && password.length < 8) e.password = 'Use at least 8 characters.';
-    return e;
+    if (!EMAIL_RE.test(em) || busy) return;
+    setBusy(true);
+    try {
+      await api.emailStart(em);
+      setSentTo(em);
+    } catch (e) {
+      setNote(e instanceof ApiError
+        ? e.status === 429 ? `Too many requests. Try again${e.retryAfter ? ` in ${Math.max(1, Math.ceil(e.retryAfter / 60))} min` : ' later'}.`
+          : e.status === 503 ? 'Email sign-in isn’t available right now. Use another way for now.' : e.message
+        : 'Our sign-in service isn’t answering. Try again in a minute.');
+    } finally {
+      setBusy(false);
+    }
   };
-  const err = tried ? errors() : {};
 
-  const pick = (m: Mode) => { setMode(m); setTried(false); setNote(''); setShow(false); };
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault();
-    setTried(true);
-    setNote(Object.keys(errors()).length ? '' : NOT_YET.email[mode]);
-  };
-  const edit = (set: (v: string) => void) => (ev: { target: { value: string } }) => { set(ev.target.value); setNote(''); };
+  // Waiting for the link: every two seconds, ask whether it was used. It may have been, on another device.
+  useEffect(() => {
+    if (!sentTo) return;
+    let alive = true;
+    let timer = 0;
+    const t0 = Date.now();
+    const tick = async () => {
+      try {
+        const r = await api.emailPoll();
+        if (!alive) return;
+        if (r.status === 'ok') { navigate(goTo, { replace: true }); return; }
+        if (r.status === 'denied') { setSentTo(null); setEmailProblem(PROBLEM_TEXT.denied); return; }
+        if (r.status === 'failed') { setSentTo(null); setEmailProblem(PROBLEM_TEXT.error); return; }
+        if (r.status === 'gone') {
+          // used in this very browser (the page behind the link signed it in): go on. Otherwise the link ran out.
+          try { await api.me(); if (alive) navigate(goTo, { replace: true }); return; } catch { /* not signed in */ }
+          if (alive) { setSentTo(null); setEmailProblem('That link ran out, or it was used on another device. Ask for a new one.'); }
+          return;
+        }
+      } catch { /* a short gap in the network: keep waiting */ }
+      if (!alive) return;
+      if (Date.now() - t0 < 16 * 60_000) timer = window.setTimeout(tick, 2000);
+      else { setSentTo(null); setEmailProblem('That link ran out. Ask for a new one.'); }
+    };
+    timer = window.setTimeout(tick, 2000);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [sentTo, navigate, goTo]);
 
   return (
     <div className="vx-login">
@@ -173,56 +208,58 @@ export default function SignInPage() {
                     <GoogleMark />
                     <span>{up ? 'Sign up with Google' : 'Continue with Google'}</span>
                   </a>
-                  <button type="button" className="vx-login-oauth" onClick={() => setNote(NOT_YET.github)}>
-                    <GitHubMark />
-                    <span>{up ? 'Sign up with GitHub' : 'Continue with GitHub'}</span>
-                  </button>
-                </div>
-
-                <div aria-hidden="true" className="vx-login-or">
-                  <span />
-                  <span>or with email</span>
-                  <span />
-                </div>
-
-                <form onSubmit={submit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: 18, margin: 0 }}>
-                  {up && (
-                    <div className="vx-login-field">
-                      <label htmlFor="vx-name" className="vx-login-label">Name</label>
-                      <input id="vx-name" className="vx-input" type="text" autoComplete="name" placeholder="Your full name" value={name} onChange={edit(setName)} aria-invalid={!!err.name} aria-describedby={err.name ? 'vx-name-err' : undefined} />
-                      {err.name && <div id="vx-name-err" className="vx-login-err">{err.name}</div>}
-                    </div>
+                  {methods?.github && (
+                    <a href={githubSignInUrl(next)} className="vx-login-oauth">
+                      <GitHubMark />
+                      <span>{up ? 'Sign up with GitHub' : 'Continue with GitHub'}</span>
+                    </a>
                   )}
+                </div>
 
-                  <div className="vx-login-field">
-                    <label htmlFor="vx-email" className="vx-login-label">Email</label>
-                    <input id="vx-email" className="vx-input" type="text" inputMode="email" autoComplete="email" spellCheck={false} autoCapitalize="none" placeholder="you@company.com" value={email} onChange={edit(setEmail)} aria-invalid={!!err.email} aria-describedby={err.email ? 'vx-email-err' : undefined} />
-                    {err.email && <div id="vx-email-err" className="vx-login-err">{err.email}</div>}
-                  </div>
-
-                  <div className="vx-login-field">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
-                      <label htmlFor="vx-password" className="vx-login-label">Password</label>
-                      {!up && <button type="button" className="vx-login-textbtn" onClick={() => setNote(NOT_YET.forgot)}>Forgot password?</button>}
+                {methods?.email && (
+                  <>
+                    <div aria-hidden="true" className="vx-login-or">
+                      <span />
+                      <span>or with a link by email</span>
+                      <span />
                     </div>
-                    <div style={{ position: 'relative' }}>
-                      <input id="vx-password" className="vx-input" type={show ? 'text' : 'password'} autoComplete={up ? 'new-password' : 'current-password'} placeholder={up ? 'At least 8 characters' : 'Your password'} value={password} onChange={edit(setPassword)} aria-invalid={!!err.password} aria-describedby={err.password ? 'vx-password-err' : undefined} style={{ paddingRight: 72 }} />
-                      <button type="button" className="vx-login-pwtoggle" onClick={() => setShow((v) => !v)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? 'Hide' : 'Show'}</button>
-                    </div>
-                    {err.password && <div id="vx-password-err" className="vx-login-err">{err.password}</div>}
-                  </div>
 
-                  <button type="submit" className="vx-login-submit">
-                    <span>{up ? 'Create account' : 'Sign in'}</span>
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" /></svg>
-                  </button>
-                </form>
+                    {sentTo ? (
+                      <div role="status" aria-live="polite" className="vx-login-note" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <strong>Check your email</strong>
+                        <span>
+                          We sent a sign-in link to {sentTo}. Open it on any device. If you open it on a different device from this one,
+                          choose “Yes, sign in the other device”, and this page signs you in.
+                        </span>
+                        <span>
+                          <button type="button" className="vx-login-textbtn" disabled={busy} onClick={() => void sendLink()}>Send again</button>
+                          {' · '}
+                          <button type="button" className="vx-login-textbtn" onClick={() => setSentTo(null)}>Use a different email</button>
+                        </span>
+                      </div>
+                    ) : (
+                      <form onSubmit={sendLink} noValidate style={{ display: 'flex', flexDirection: 'column', gap: 18, margin: 0 }}>
+                        <div className="vx-login-field">
+                          <label htmlFor="vx-email" className="vx-login-label">Email</label>
+                          <input id="vx-email" className="vx-input" type="text" inputMode="email" autoComplete="email" spellCheck={false} autoCapitalize="none" placeholder="you@company.com" value={email} onChange={(ev) => { setEmail(ev.target.value); setNote(''); }} aria-invalid={!!emailErr} aria-describedby={emailErr ? 'vx-email-err' : undefined} />
+                          {emailErr && <div id="vx-email-err" className="vx-login-err">{emailErr}</div>}
+                        </div>
+                        <button type="submit" className="vx-login-submit" disabled={busy}>
+                          <span>{busy ? 'Sending…' : 'Email me a sign-in link'}</span>
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" /></svg>
+                        </button>
+                      </form>
+                    )}
+
+                    {emailProblem && <div role="alert" className="vx-login-note" data-tone="error">{emailProblem}</div>}
+                  </>
+                )}
 
                 <div role="status" aria-live="polite">
                   {note && <div className="vx-login-note">{note}</div>}
                 </div>
 
-                <p className="vx-login-fine">We receive your name, email address and profile picture from Google and use them only to identify you.</p>
+                <p className="vx-login-fine">We receive your name, email address and profile picture from the account you sign in with (Google or GitHub), or just your email address for a link, and use them only to identify you.</p>
               </>
             )}
           </div>
